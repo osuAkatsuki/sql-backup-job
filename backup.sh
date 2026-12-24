@@ -23,9 +23,21 @@ age -r "$BACKUP_AGE_RECIPIENT" </dev/null >/dev/null
 
 umask 077
 EXPORT_DIR=$(mktemp -d)
-trap 'rm -rf -- "$EXPORT_DIR"' EXIT
+backup_name=$(date -u +'%Y-%m-%dT%H:%MZ')
+backup_url="s3://$S3_BUCKET_NAME/db-backups/$backup_name"
+finished=false
 
-echo "Dumping all tables in $DB_NAME database.."
+clean_up() {
+    rm -rf -- "$EXPORT_DIR"
+    # Restores and the retention policy take every backup in S3 to be complete
+    if [[ "$finished" = "false" ]]; then
+        echo "The backup failed. Deleting the tables it uploaded..."
+        aws s3 rm --recursive --endpoint-url="$S3_ENDPOINT_URL" "$backup_url/"
+    fi
+}
+trap clean_up EXIT
+
+echo "Backing up all tables in $DB_NAME database to $backup_url..."
 
 dump_options=(--single-transaction --no-tablespaces)
 if [[ "$INCLUDE_MASTER_REPLICATION_DATA" = "true" ]]; then
@@ -33,27 +45,26 @@ if [[ "$INCLUDE_MASTER_REPLICATION_DATA" = "true" ]]; then
 fi
 
 tables=$(mysql -NBA -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" -D "$DB_NAME" -e 'show tables')
+total_bytes=0
 while IFS= read -r table_name; do
     [[ -n "$table_name" ]] || continue
-    echo "Dumping table: $DB_NAME.$table_name"
+    echo "Backing up table: $DB_NAME.$table_name"
+    dump_file="$EXPORT_DIR/$DB_NAME.$table_name.sql.gz.age"
+    # Streaming the dump to S3 would store a truncated file as a whole one if the dump failed
     mysqldump "${dump_options[@]}" \
         -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" "$table_name" |
-        gzip | age -r "$BACKUP_AGE_RECIPIENT" -o "$EXPORT_DIR/$DB_NAME.$table_name.sql.gz.age"
+        gzip | age -r "$BACKUP_AGE_RECIPIENT" -o "$dump_file"
+    aws s3 cp --endpoint-url="$S3_ENDPOINT_URL" --only-show-errors "$dump_file" "$backup_url/"
+    total_bytes=$((total_bytes + $(stat -c %s "$dump_file")))
+    rm -- "$dump_file"
 done <<< "$tables"
-
-echo "Syncing to S3..."
-backup_name=$(date -u +'%Y-%m-%dT%H:%MZ')
-time aws s3 sync \
-    --endpoint-url="$S3_ENDPOINT_URL" \
-    --no-progress \
-    "$EXPORT_DIR" \
-    "s3://$S3_BUCKET_NAME/db-backups/$backup_name"
+finished=true
 
 if [[ -n "${DISCORD_WEBHOOK_URL:-}" ]]; then
     echo "Sending notification to Discord..."
     curl \
         -H "Content-Type: application/json" \
-        -d "{\"username\": \"Akatsuki\", \"content\": \"Successfully backed up MySQL production database - $(du -sh "$EXPORT_DIR" | cut -f1)\"}" \
+        -d "{\"username\": \"Akatsuki\", \"content\": \"Successfully backed up MySQL production database - $(numfmt --to=iec "$total_bytes")\"}" \
         $DISCORD_WEBHOOK_URL
 fi
 

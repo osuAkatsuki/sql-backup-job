@@ -5,6 +5,10 @@ public recipient. Store the corresponding private identity separately from the
 backup host and bucket. Each uploaded `.sql.gz.age` object contains one encrypted,
 gzip-compressed table dump.
 
+Tables are dumped and uploaded one at a time, so the host needs temporary space for
+the largest compressed table. If a table fails, the backup stops and deletes what it
+uploaded.
+
 To inspect a downloaded dump during a restore:
 
 ```sh

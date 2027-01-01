@@ -16,6 +16,7 @@ fi
 command -v mysql >/dev/null 2>&1 || { echo >&2 "mysql client is required but it's not installed. Aborting."; exit 1; }
 command -v mysqldump >/dev/null 2>&1 || { echo >&2 "mysqldump is required but it's not installed. Aborting."; exit 1; }
 
+command -v zstd >/dev/null 2>&1 || { echo >&2 "zstd is required to compress backups."; exit 1; }
 command -v age >/dev/null 2>&1 || { echo >&2 "age is required to encrypt backups."; exit 1; }
 : "${BACKUP_AGE_RECIPIENT:?Set BACKUP_AGE_RECIPIENT to the backup public key}"
 # Check the recipient before touching the database.
@@ -49,11 +50,11 @@ total_bytes=0
 while IFS= read -r table_name; do
     [[ -n "$table_name" ]] || continue
     echo "Backing up table: $DB_NAME.$table_name"
-    dump_file="$EXPORT_DIR/$DB_NAME.$table_name.sql.gz.age"
+    dump_file="$EXPORT_DIR/$DB_NAME.$table_name.sql.zst.age"
     # Streaming the dump to S3 would store a truncated file as a whole one if the dump failed
     mysqldump "${dump_options[@]}" \
         -h "$DB_HOST" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" "$table_name" |
-        gzip | age -r "$BACKUP_AGE_RECIPIENT" -o "$dump_file"
+        zstd | age -r "$BACKUP_AGE_RECIPIENT" -o "$dump_file"
     aws s3 cp --endpoint-url="$S3_ENDPOINT_URL" --only-show-errors "$dump_file" "$backup_url/"
     total_bytes=$((total_bytes + $(stat -c %s "$dump_file")))
     rm -- "$dump_file"
